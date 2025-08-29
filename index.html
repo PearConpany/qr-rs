@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Random Site Portal — Ultra Mix v5</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root{--bg:#0b0b0c;--fg:#eaeaea;--muted:#9aa0a6}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Arial}
+  .wrap{position:fixed;inset:0;display:grid;place-items:center}
+  .card{opacity:0;transition:opacity .15s ease;text-align:center}
+  .show{opacity:1}
+  h1{font-size:clamp(22px,5vw,36px);margin:0 0 .3rem}
+  p{margin:.1rem 0;color:var(--muted)}
+  small{opacity:.7}
+</style>
+</head>
+<body>
+<div class="wrap"><div id="ui" class="card">
+  <h1>Random Site Portal</h1>
+  <p id="hint">Finding something interesting…</p>
+  <p id="meta"><small></small></p>
+</div></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ===== Config & Helpers ===== */
+  const LS_KEY = "auto_redirect_state_v5";
+  const BLACKLIST_TTL_MS = 6*60*60*1000;
+  const CANDIDATE_POOL = 10;     // probar hasta 10 URLs barajadas por intento
+  const HEALTH_TIMEOUT_MS = 1100;
+
+  function dateKey(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`}
+  function getLang(){const c=(navigator.languages&&navigator.languages[0])||navigator.language||"en";return c.toLowerCase().startsWith("es")?"es":"en"}
+  function params(){return new URL(location.href).searchParams}
+  function hardRedirect(u){location.replace(u)}
+  const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+  // PRNG seedable (Mulberry32) + crypto fallback
+  function strHash(s){let h=1779033703^s.length;for(let i=0;i<s.length;i++){h=Math.imul(h^s.charCodeAt(i),3432918353);h=h<<13|h>>>19}return ()=>{h=Math.imul(h^h>>>16,2246822507);h=Math.imul(h^h>>>13,3266489909);return((h^h>>>16)>>>0)/4294967296}}
+  const userSeed=params().get("seed");
+  const rng=userSeed?strHash(userSeed):(function(){try{const b=new Uint32Array(1);crypto.getRandomValues(b);return strHash(String(b[0]||0x9e3779b9))}catch{return Math.random}})();
+  function rand(){return rng()}
+  function shuffle(a){const arr=a.slice();for(let i=arr.length-1;i>0;i--){const j=Math.floor(rand()*(i+1));[arr[i],arr[j]]=[arr[j],arr[i]]}return arr}
+  function pick(a){return a[Math.floor(rand()*a.length)]}
+
+  /* ===== Optional UI ===== */
+  const landing=params().get("landing")==="1";
+  const showLabel=params().get("label")==="1";
+  const ui=document.getElementById("ui"), hintEl=document.getElementById("hint"), metaEl=document.querySelector("#meta small");
+  if(landing){ui.classList.add("show")}
+
+  /* ===== Catalogs (ES 300, EN 300) ===== */
+  const SITES_ES = [
+    /* --- 200 previos (recortados por brevedad) --- */
+    "https://elpais.com/","https://www.eluniversal.com.mx/","https://www.milenio.com/","https://www.jornada.com.mx/","https://www.bbc.com/mundo",
+    "https://elpais.com/america/","https://elpais.com/ciencia/","https://elpais.com/tecnologia/","https://www.elmundo.es/","https://www.lavanguardia.com/",
+    "https://www.eldiario.es/","https://www.20minutos.es/","https://www.abc.es/","https://www.elconfidencial.com/","https://www.xataka.com.mx/",
+    "https://www.xataka.com/","https://hipertextual.com/","https://www.genbeta.com/","https://magnet.xataka.com/","https://www.infobae.com/america/",
+    "https://www.clarin.com/","https://www.eltiempo.com/","https://verne.elpais.com/","https://www.expansion.mx/","https://www.forbes.com.mx/",
+    "https://www.ambito.com/","https://www.as.com/","https://www.marca.com/","https://www.sport.es/","https://www.elespanol.com/",
+    "https://www.europapress.es/","https://www.nationalgeographicla.com/","https://es.wikipedia.org/","https://es.stackoverflow.com/","https://www.rae.es/",
+    "https://elpais.com/opinion/","https://www.consumer.es/","https://cnnespanol.cnn.com/","https://www.dw.com/es/","https://www.elperiodico.com/es/",
+    "https://www.publico.es/","https://www.bbva.com/es/","https://latam.kaspersky.com/blog/","https://www.mozilla.org/es-ES/","https://www.redhat.com/es",
+    "https://www.ibm.com/mx-es","https://www.arduino.cc/","https://www.unam.mx/","https://www.conacyt.mx/","https://www.gob.mx/",
+    "https://www.inegi.org.mx/","https://www.imss.gob.mx/","https://www.ipn.mx/","https://www.uaemex.mx/","https://www.uam.mx/",
+    "https://www.udg.mx/","https://www.uabc.mx/","https://www.unal.edu.co/","https://www.uchile.cl/","https://www.paho.org/es",
+    "https://www.cepal.org/es","https://www.banxico.org.mx/","https://www.sat.gob.mx/","https://www.gob.cl/","https://www.argentina.gob.ar/",
+    "https://www.mincit.gov.co/","https://www.mef.gob.pe/","https://www.sii.cl/","https://elpais.com/mexico/","https://www.proceso.com.mx/",
+    "https://aristeguinoticias.com/","https://www.sinembargo.mx/","https://animalpolitico.com/","https://www.elpais.com.uy/","https://www.elcomercio.pe/",
+    "https://www.latercera.com/","https://www.elobservador.com.uy/","https://www.eluniverso.com/","https://www.elmercurio.com/","https://www.prensalibre.com/",
+    "https://www.laprensa.hn/","https://www.elsalvador.com/","https://www.lanacion.com.ar/","https://www.tn.com.ar/","https://www.pagina12.com.ar/",
+    "https://www.sectur.gob.mx/","https://www.cultura.gob.mx/","https://www.sre.gob.mx/","https://www.educacionyfp.gob.es/","https://cultura.gob.es/",
+    "https://www.rtve.es/","https://www.elplural.com/","https://www.elindependiente.com/","https://www.hola.com/","https://www.xatakaon.com/",
+    "https://www.muyinteresante.es/","https://www.ngenespanol.com/","https://www.pccomponentes.com/","https://www.escuela20.com/","https://www.fayerwayer.com/",
+    "https://www.muylinux.com/","https://www.genbeta.dev/","https://www.entrepreneur.com/es","https://www.eleconomista.es/","https://www.unesco.org/es",
+    "https://elpais.com/mexico/tecnologia/","https://mexico.unir.net/","https://www.uao.edu.co/","https://www.uv.mx/","https://www.uaslp.mx/",
+    "https://tec.mx/","https://anahuac.mx/","https://www.uia.mx/","https://www.unitec.mx/","https://www.up.edu.mx/",
+    "https://www.udlap.mx/","https://www.ipn.mx/posgrado/","https://www.uas.mx/","https://www.uabjo.mx/","https://www.uaeh.edu.mx/",
+    "https://www.uaa.mx/","https://www.uach.mx/","https://www.ugto.mx/","https://www.uaem.mx/","https://www.uaz.edu.mx/",
+    "https://www.uveracruzana.mx/","https://www.uaem.mx/posgrado/","https://www.uaemex.mx/investigacion/","https://www.ine.mx/","https://www.cndh.org.mx/",
+    "https://www.senado.gob.mx/","https://www.diputados.gob.mx/","https://www.scjn.gob.mx/","https://sre.gob.mx/","https://www.profeco.gob.mx/",
+    "https://www.gob.pe/","https://www.argentina.gob.ar/ciencia","https://www.colciencias.gov.co/","https://www.colombia.co/","https://www.mincultura.gov.co/",
+    "https://www.elperiodicoextremadura.com/","https://www.elcomercio.es/","https://www.farodevigo.es/","https://www.elcorreo.com/","https://www.elidealgallego.com/",
+    "https://www.diariodesevilla.es/","https://www.lavozdegalicia.es/","https://www.elprogreso.es/","https://www.larioja.com/","https://www.canarias7.es/",
+    "https://www.laopiniondemalaga.es/","https://www.diariodecadiz.es/","https://www.murciaplaza.com/","https://www.eldiariomontanes.es/","https://www.hoy.es/",
+    "https://www.ultimahora.es/","https://www.meneame.net/","https://www.unir.net/","https://www.inesem.es/","https://www.iebschool.com/",
+    "https://www.bbvaresearch.com/","https://www.caixabankresearch.com/","https://www.euroinnova.edu.es/","https://www.udemy.com/","https://www.domestika.org/es",
+    "https://www.coursera.org/","https://es.edx.org/","https://platzi.com/","https://keepcoding.io/es/","https://www.freecodecamp.org/espanol/",
+    "https://www.hackaday.com/","https://www.arduino.cc/reference/es/","https://www.raspberrypi.com/news/","https://www.microchip.com/","https://www.st.com/",
+    "https://www.ti.com/","https://www.ineed.cdmx.gob.mx/","https://data.gob.mx/","https://datos.gob.es/","https://datosabiertos.jcyl.es/",
+    "https://datos.gob.ar/","https://datos.gob.cl/","https://datos.gov.co/","https://datosabiertos.malaga.eu/","https://datos.gob.pe/",
+    "https://www.redalyc.org/","https://www.scielo.org/es/","https://dialnet.unirioja.es/","https://www.uv.es/","https://www.ua.es/",
+    "https://www.uab.cat/","https://www.upc.edu/","https://www.upm.es/","https://www.us.es/","https://www.uva.es/",
+    "https://www.ugr.es/","https://www.ucm.es/","https://www.uvic.cat/","https://www.udc.es/","https://www.unav.edu/",
+    "https://www.unizar.es/","https://www.unican.es/","https://www.ull.es/","https://www.um.es/","https://www.umh.es/",
+    "https://www.urjc.es/","https://www.ubu.es/","https://www.unileon.es/","https://www.usc.gal/","https://www.uned.es/",
+    "https://www.educarchile.cl/","https://www.argentina.gob.ar/educacion","https://www.mineducacion.gov.co/","https://www.minedu.gob.pe/","https://www.sep.gob.mx/",
+    "https://www.ibero.mx/","https://www.uia.mx/posgrados/","https://www.itam.mx/","https://www.cide.edu/","https://www.colmex.mx/",
+    /* --- +100 nuevos ES --- */
+    "https://boe.es/","https://www.ine.es/","https://www.aemet.es/","https://www.elfinanciero.com.mx/","https://www.eleconomista.com.mx/",
+    "https://www.excelsior.com.mx/","https://www.elheraldodemexico.com.mx/","https://www.elsoldemexico.com.mx/","https://www.debate.com.mx/","https://www.unotv.com/",
+    "https://www.semana.com/","https://www.portafolio.co/","https://www.larepublica.co/","https://www.elespectador.com/","https://caracol.com.co/",
+    "https://www.elcolombiano.com/","https://gestion.pe/","https://rpp.pe/","https://peru21.pe/","https://larepublica.pe/",
+    "https://www.lavoz.com.ar/","https://www.cronista.com/","https://www.perfil.com/","https://www.minutouno.com/","https://www.elcomercio.com/",
+    "https://www.ultimahora.com/","https://www.abc.com.py/","https://www.lanacion.com.py/","https://www.elnacional.com/","https://www.eluniversal.com/",
+    "https://www.prensa.com/","https://www.laestrella.com.pa/","https://www.laprensa.com.ni/","https://www.applesfera.com/","https://www.xatakandroid.com/",
+    "https://www.xatakafoto.com/","https://www.vidaextra.com/","https://www.computerhoy.com/","https://www.muycomputer.com/","https://www.hardzone.es/",
+    "https://www.adslzone.net/","https://www.diariosur.es/","https://www.lasprovincias.es/","https://www.elperiodicodearagon.com/","https://www.eldiarioar.com/",
+    "https://www.lamoncloa.gob.es/","https://www.sanidad.gob.es/","https://www.interior.gob.es/","https://www.hacienda.gob.es/","https://www.bde.es/",
+    "https://www.sepe.es/","https://www.seg-social.es/","https://www.red.es/","https://www.bne.es/","https://www.cervantes.es/",
+    "https://www.rtvc.gov.co/","https://www.ign.es/","https://www.uaq.mx/","https://www.buap.mx/","https://www.uanl.mx/",
+    "https://www.um.es/actualidad/","https://www.usal.es/","https://www.uam.es/","https://www.upv.es/","https://www.uc3m.es/",
+    "https://www.unirioja.es/","https://www.unavarra.es/","https://www.uma.es/","https://www.ua.es/es/novedades/","https://www.uv.es/uvweb/uv-es/inicio-1285970305239.html",
+    "https://www.gob.ec/","https://www.conanp.gob.mx/","https://www.cenapred.unam.mx/","https://www.inegi.org.mx/app/saladeprensa/","https://www.economia.gob.mx/",
+    "https://www.sader.gob.mx/","https://www.semarnat.gob.mx/","https://www.gob.mx/cms","https://www.profesionalreview.com/","https://www.softzone.es/",
+    "https://www.motorpasion.com/","https://www.xatakamovil.com/","https://www.elandroidelibre.com/","https://www.hipertextual.com/ciencia/","https://www.eldiario.es/tecnologia/",
+    "https://elpais.com/economia/","https://elpais.com/sociedad/","https://www.elmundo.es/ciencia-y-salud.html","https://www.lavanguardia.com/cultura","https://www.elespanol.com/omicrono/",
+    "https://www.elespanol.com/elandroidelibre/","https://www.comunidad.madrid/","https://www.gva.es/","https://www.juntadeandalucia.es/","https://www.gencat.cat/",
+    "https://www.castillalamancha.es/","https://www.jcyl.es/","https://www.juntaex.es/","https://www.caib.es/","https://www.navarra.es/",
+    "https://www.zaragoza.es/","https://www.barcelona.cat/","https://www.madrid.es/","https://www.valencia.es/","https://www.sevilla.org/",
+    "https://www.bogota.gov.co/","https://www.buenosaires.gob.ar/","https://www.montevideo.gub.uy/","https://www.quito.gob.ec/","https://www.santiago.cl/"
+  ];
+
+  const SITES_EN = [
+    /* --- 200 previos (recortados por brevedad) --- */
+    "https://www.nytimes.com/","https://www.bbc.com/","https://www.reuters.com/","https://apnews.com/","https://www.theguardian.com/international",
+    "https://www.wired.com/","https://arstechnica.com/","https://www.theverge.com/","https://techcrunch.com/","https://www.wsj.com/",
+    "https://www.bloomberg.com/","https://www.ft.com/","https://www.nationalgeographic.com/","https://www.scientificamerican.com/","https://www.nature.com/",
+    "https://www.nih.gov/","https://www.nasa.gov/","https://www.noaa.gov/","https://www.mit.edu/","https://www.stanford.edu/",
+    "https://www.harvard.edu/","https://www.coursera.org/","https://www.edx.org/","https://www.khanacademy.org/","https://en.wikipedia.org/",
+    "https://stackoverflow.com/","https://superuser.com/","https://serverfault.com/","https://github.com/","https://gitlab.com/",
+    "https://medium.com/","https://dev.to/","https://news.ycombinator.com/","https://producthunt.com/","https://www.cloudflare.com/",
+    "https://www.mozilla.org/","https://www.gnu.org/","https://www.python.org/","https://www.rust-lang.org/","https://go.dev/",
+    "https://nodejs.org/","https://www.postgresql.org/","https://www.mysql.com/","https://sqlite.org/","https://hacks.mozilla.org/",
+    "https://www.smashingmagazine.com/","https://web.dev/","https://developer.mozilla.org/","https://a16z.com/","https://www.ted.com/",
+    "https://www.unicef.org/","https://www.who.int/","https://www.oecd.org/","https://www.imf.org/","https://www.worldbank.org/",
+    "https://www.whitehouse.gov/","https://www.congress.gov/","https://www.supremecourt.gov/","https://www.loc.gov/","https://www.census.gov/",
+    "https://www.energy.gov/","https://www.nist.gov/","https://www.nsf.gov/","https://www.usgs.gov/","https://www.cam.ac.uk/",
+    "https://www.ox.ac.uk/","https://www.uts.edu.au/","https://www.ethz.ch/en.html","https://www.epfl.ch/en/","https://www.acm.org/",
+    "https://ieeexplore.ieee.org/","https://dl.acm.org/","https://openai.com/","https://deepmind.google/","https://huggingface.co/",
+    "https://pytorch.org/","https://www.tensorflow.org/","https://www.kaggle.com/","https://colab.research.google.com/","https://openverse.org/",
+    "https://archive.org/","https://www.wikidata.org/","https://www.wikivoyage.org/","https://www.britannica.com/","https://www.metmuseum.org/",
+    "https://www.si.edu/","https://www.moma.org/","https://www.nationalarchives.gov.uk/","https://royalsociety.org/","https://www.esa.int/",
+    "https://www.jpl.nasa.gov/","https://www.spacex.com/","https://www.ibm.com/","https://www.microsoft.com/","https://about.google/",
+    "https://www.apple.com/","https://www.adobe.com/","https://www.tutorialspoint.com/","https://www.geeksforgeeks.org/","https://www.freecodecamp.org/",
+    "https://www.codecademy.com/","https://cs50.harvard.edu/","https://ocw.mit.edu/","https://press.stripe.com/","https://stripe.com/",
+    "https://about.facebook.com/","https://ai.google/","https://labs.openai.com/","https://www.oracle.com/","https://aws.amazon.com/",
+    "https://cloud.google.com/","https://azure.microsoft.com/","https://cloudflareblog.com/","https://slack.com/","https://www.atlassian.com/",
+    "https://www.digitalocean.com/","https://vercel.com/","https://www.netlify.com/","https://pages.github.com/","https://fastapi.tiangolo.com/",
+    "https://numpy.org/","https://pandas.pydata.org/","https://scikit-learn.org/","https://www.djangoproject.com/","https://flask.palletsprojects.com/",
+    "https://www.qt.io/","https://kubernetes.io/","https://helm.sh/","https://grafana.com/","https://prometheus.io/",
+    "https://www.elastic.co/","https://www.terraform.io/","https://www.hashicorp.com/","https://www.redhat.com/","https://www.suse.com/",
+    "https://www.debian.org/","https://www.ubuntu.com/","https://www.archlinux.org/","https://www.kernel.org/","https://gnupg.org/",
+    "https://letsencrypt.org/","https://openssl.org/","https://www.sqlite.org/","https://mariadb.org/","https://www.nginx.com/",
+    "https://httpd.apache.org/","https://tomcat.apache.org/","https://spark.apache.org/","https://hadoop.apache.org/","https://airflow.apache.org/",
+    "https://superset.apache.org/","https://www.postman.com/","https://swagger.io/","https://graphql.org/","https://www.r-project.org/",
+    "https://julialang.org/","https://www.mathworks.com/","https://www.wolfram.com/","https://www.desmos.com/","https://www.geogebra.org/",
+    "https://www.si.edu/museums","https://www.smithsonianmag.com/","https://www.smithsonianlibraries.si.edu/","https://www.louvre.fr/en","https://www.vam.ac.uk/",
+    "https://www.nga.gov/","https://www.tate.org.uk/","https://www.clevelandart.org/","https://www.guggenheim.org/","https://www.getty.edu/",
+    "https://www.fieldmuseum.org/","https://www.amnh.org/","https://www.royal.uk/","https://www.parliament.uk/","https://www.gov.uk/",
+    "https://www.canada.ca/en.html","https://www.statcan.gc.ca/","https://www.nrcan.gc.ca/","https://nrc-publications.canada.ca/","https://www.ic.gc.ca/",
+    "https://www.weforum.org/","https://www.pewresearch.org/","https://ourworldindata.org/","https://www.un.org/","https://www.unesco.org/en",
+    "https://www.undp.org/","https://www.fao.org/","https://www.wfp.org/","https://www.wto.org/","https://www.icrc.org/en",
+    "https://www.iea.org/","https://www.ieee.org/","https://www.acs.org/","https://www.aps.org/","https://www.rsc.org/",
+    "https://journals.plos.org/","https://www.bmj.com/","https://www.thelancet.com/","https://www.cell.com/","https://www.science.org/",
+    "https://www.sciencedirect.com/","https://link.springer.com/","https://dl.acm.org/journals","https://ui.adsabs.harvard.edu/","https://arxiv.org/",
+    "https://scholar.google.com/","https://patents.google.com/","https://creativecommons.org/","https://www.zenodo.org/","https://figshare.com/",
+    "https://www.doi.org/","https://www.crossref.org/","https://www.cambridge.org/","https://global.oup.com/","https://press.princeton.edu/",
+    "https://press.uchicago.edu/","https://mitpress.mit.edu/","https://www.hup.harvard.edu/","https://www.yalebooks.yale.edu/","https://www.worldscientific.com/",
+    /* --- +100 nuevos EN --- */
+    "https://www.npr.org/","https://www.cnn.com/","https://www.cnbc.com/","https://www.foxnews.com/","https://www.abcnews.go.com/",
+    "https://www.cbsnews.com/","https://www.usatoday.com/","https://www.latimes.com/","https://www.chicagotribune.com/","https://www.seattletimes.com/",
+    "https://www.bostonglobe.com/","https://www.telegraph.co.uk/","https://www.thetimes.co.uk/","https://www.independent.co.uk/","https://news.sky.com/",
+    "https://www.aljazeera.com/","https://www.vox.com/","https://www.theatlantic.com/","https://www.newyorker.com/","https://www.politico.com/",
+    "https://www.axios.com/","https://time.com/","https://www.economist.com/","https://www.texastribune.org/","https://www.theglobeandmail.com/",
+    "https://www.ctvnews.ca/","https://globalnews.ca/","https://www.cbc.ca/","https://www.smh.com.au/","https://www.theage.com.au/",
+    "https://www.caltech.edu/","https://www.berkeley.edu/","https://www.ucla.edu/","https://www.ucsd.edu/","https://www.cornell.edu/",
+    "https://www.princeton.edu/","https://www.columbia.edu/","https://www.cmu.edu/","https://www.washington.edu/","https://umich.edu/",
+    "https://www.utexas.edu/","https://gatech.edu/","https://virginia.edu/","https://www.unc.edu/","https://duke.edu/",
+    "https://www.brown.edu/","https://home.dartmouth.edu/","https://www.purdue.edu/","https://illinois.edu/","https://www.indiana.edu/",
+    "https://www.psu.edu/","https://www.usc.edu/","https://www.emory.edu/","https://www.northwestern.edu/","https://www.jhu.edu/",
+    "https://www.epa.gov/","https://www.cdc.gov/","https://www.fda.gov/","https://www.faa.gov/","https://www.sec.gov/",
+    "https://www.ftc.gov/","https://www.fcc.gov/","https://home.treasury.gov/","https://www.bea.gov/","https://www.bls.gov/",
+    "https://www.dol.gov/","https://www.irs.gov/","https://www.ssa.gov/","https://www.transportation.gov/","https://www.nhtsa.gov/",
+    "https://data.gov/","https://data.europa.eu/","https://ec.europa.eu/","https://eurostat.ec.europa.eu/","https://www.ecdc.europa.eu/",
+    "https://www.eea.europa.eu/","https://developer.chrome.com/","https://webkit.org/","https://whatwg.org/","https://www.w3.org/",
+    "https://www.icann.org/","https://www.iana.org/","https://www.openstreetmap.org/","https://www.mapbox.com/","https://pypi.org/",
+    "https://www.npmjs.com/","https://www.docker.com/","https://jupyter.org/","https://www.anaconda.com/","https://conda-forge.org/",
+    "https://posit.co/","https://www.jetbrains.com/","https://www.jetbrains.com/research/","https://www.git-scm.com/","https://www.mercurial-scm.org/",
+    "https://kivy.org/","https://www.qt.io/product/qt6","https://ffmpeg.org/","https://imagemagick.org/","https://cmake.org/",
+    "https://www.videolan.org/","https://handbrake.fr/","https://www.blender.org/","https://inkscape.org/","https://www.gimp.org/",
+    "https://www.gutenberg.org/","https://www.goodreads.com/","https://www.stackoverflow.blog/","https://www.akamai.com/","https://www.cloudflarestatus.com/"
+  ];
+
+  const WORDS_ES=["tecnología","innovación","educación","astronomía","filosofía","historia","matemáticas","cultura","música","arte","literatura","ingeniería","robótica","programación","cibernética","universo","energía","biología","química","física","geografía","ecología","economía","psicología","sociología","lingüística","arquitectura","medicina","neurociencia","mecatrónica","criptografía","diseño","fotografía","cine","poesía","pintura","escultura","nanotecnología","genética","cognición","estadística","álgebra","cálculo","topología","relatividad","cuántica","ciberseguridad","blockchain","aprendizaje","algoritmo"];
+  const WORDS_EN=["technology","innovation","education","astronomy","philosophy","history","mathematics","culture","music","art","literature","engineering","robotics","programming","cybernetics","universe","energy","biology","chemistry","physics","geography","ecology","economics","psychology","sociology","linguistics","architecture","medicine","neuroscience","mechatronics","cryptography","design","photography","cinema","poetry","painting","sculpture","nanotechnology","genetics","cognition","statistics","algebra","calculus","topology","relativity","quantum","cybersecurity","blockchain","learning","algorithm"];
+  const YT_IDS=["dQw4w9WgXcQ","kXYiU_JCYtU","J---aiyznGQ","9bZkp7q19f0","RgKAFK5djSk","e-ORhEE9VVg","fRh_vgS2dFE","ktvTqknDobU","60ItHLz5WEA","hT_nvWreIhg","tAGnKpE4NCI","3JZ_D3ELwOQ","uelHwf8o7_U","YVkUvmDQ3HY","fJ9rUzIMcZQ","Zi_XLOBDo_Y","0KSOMA3QBU0","SlPhMPnQ58k","CevxZvSJLk8","oRdxUFDoQe0","pXRviuL6vMY","LsoLEjrDogU","kJQP7kiw5Fk","y6120QOlsfU","FTQbiNvZqaY","V-_O7nl0Ii0","hY7m5jjJ9mM","wJnBTPUQS5A","9WbCfHutDSE","ZbZSe6N_BXs","rYEDA3JcQqw","8UVNT4wvIGY","pRpeEdMmmQ0","GCdwKhTtNNw","OPf0YbXqDm0","pbMwTqkKSps","JGwWNGJdvx8","Cwkej79U3ek","dvgZkm1xWPE","M7lc1UVf-VE"];
+
+  /* ===== State ===== */
+  function fresh(dayKey){return{day:dayKey,channelsUsed:[],byLang:{es:{sites:[],words:[],yt:[]},en:{sites:[],words:[],yt:[]}},blacklist:{}}}
+  function loadState(){try{const raw=localStorage.getItem(LS_KEY);const k=dateKey();if(!raw) return fresh(k);const s=JSON.parse(raw);if(s.day!==k) return fresh(k);return s}catch{return fresh(dateKey())}}
+  function saveState(s){try{localStorage.setItem(LS_KEY,JSON.stringify(s))}catch{}}
+
+  /* ===== No-repeat helpers ===== */
+  function nextIndex(total, used){
+    const u=new Set(used);
+    if(u.size>=total) used.length=0;
+    const order=shuffle([...Array(total).keys()]);
+    for(const i of order){ if(!u.has(i)) return i }
+    return Math.floor(rand()*total);
+  }
+
+  /* ===== Health check ===== */
+  async function quickHealthCheck(url, ms=HEALTH_TIMEOUT_MS){
+    const ctrl=new AbortController();const t=setTimeout(()=>ctrl.abort("timeout"),ms);
+    try{ await fetch(url,{method:"HEAD",mode:"no-cors",signal:ctrl.signal,cache:"no-store",redirect:"follow"}); clearTimeout(t); return true }
+    catch{ clearTimeout(t); return false }
+  }
+  function isBlacklisted(st,url){const t=st.blacklist[url]; if(!t) return false; if(Date.now()-t>BLACKLIST_TTL_MS){delete st.blacklist[url]; return false} return true}
+  function markBlacklisted(st,url){st.blacklist[url]=Date.now()}
+
+  /* ===== Channels ===== */
+  function catalogsFor(lang){return{sites:lang==="es"?SITES_ES:SITES_EN,words:lang==="es"?WORDS_ES:WORDS_EN}}
+  function buildWikipediaUrl(lang,w){const host=lang==="es"?"es.wikipedia.org":"en.wikipedia.org";return`https://${host}/w/index.php?search=${encodeURIComponent(w)}&title=Special:Search&go=Go`}
+  function buildRandomWikipedia(lang){const host=lang==="es"?"es.wikipedia.org":"en.wikipedia.org";return`https://${host}/wiki/Special:Random`}
+  function buildDuckDuckGo(w){return`https://duckduckgo.com/?q=${encodeURIComponent("!ducky "+w)}`}
+  function buildYouTube(id){return`https://www.youtube.com/watch?v=${id}&autoplay=1`}
+  function buildWikidata(w){return`https://www.wikidata.org/w/index.php?search=${encodeURIComponent(w)}&title=Special:Search&go=Go`}
+  function buildWikivoyage(lang,w){const host=lang==="es"?"es.wikivoyage.org":"en.wikivoyage.org";return`https://${host}/w/index.php?search=${encodeURIComponent(w)}&title=Special:Search&go=Go`}
+  function buildArchive(w){return`https://archive.org/search.php?query=${encodeURIComponent(w)}&and[]=mediatype%3A(texts%20OR%20movies%20OR%20audio)&sort=random`}
+  function buildGitHub(w){return`https://github.com/search?q=${encodeURIComponent(w)}&type=repositories&s=stars&o=desc`}
+  function buildHN(){return"https://news.ycombinator.com/"}
+
+  const CHANNELS=["links","wikipedia","randomwiki","youtube","duckduckgo","wikidata","wikivoyage","archive","github","hn"];
+  function getMode(){const m=(params().get("dest")||"mixed").toLowerCase();return m==="mixed"||CHANNELS.includes(m)?m:"mixed"}
+
+  function chooseChannel(state){
+    const mode=getMode();
+    if(mode!=="mixed"){ return state.channelsUsed.includes(mode)?pick(CHANNELS):mode }
+    const available=CHANNELS.filter(c=>!state.channelsUsed.includes(c));
+    const pool=(available.length?available:CHANNELS);
+    const weighted=[]; pool.forEach(c=>{const w=1+Math.floor(rand()*4);for(let i=0;i<w;i++)weighted.push(c)});
+    return pick(weighted);
+  }
+
+  function markChannel(st,ch){ if(!st.channelsUsed.includes(ch)){st.channelsUsed.push(ch);saveState(st)} }
+
+  /* ===== Candidate selection (speed) ===== */
+  function buildCandidateUrls(kind, lang, st, per, sites, words){
+    // Devuelve hasta CANDIDATE_POOL URLs válidas para probar salud
+    const list=[];
+    if(kind==="links"){
+      // genera índices no usados
+      const order=shuffle([...Array(sites.length).keys()]);
+      for(const idx of order){ if(list.length>=CANDIDATE_POOL) break; if(!per.sites.includes(idx)){ const u=sites[idx]; if(!isBlacklisted(st,u)) list.push({idx,url:u}) } }
+      if(!list.length){ per.sites.length=0; return buildCandidateUrls(kind,lang,st,per,sites,words) }
+    } else if(kind==="wikipedia"){
+      const idx=nextIndex(words.length, per.words); return [{idx,url:buildWikipediaUrl(lang,words[idx])}];
+    } else if(kind==="randomwiki"){
+      return [{idx:-1,url:buildRandomWikipedia(lang)}];
+    } else if(kind==="youtube"){
+      const idx=nextIndex(YT_IDS.length, per.yt); return [{idx,url:buildYouTube(YT_IDS[idx])}];
+    } else if(kind==="duckduckgo"){
+      const idx=nextIndex(words.length, per.words); return [{idx,url:buildDuckDuckGo(words[idx])}];
+    } else if(kind==="wikidata"){
+      const idx=nextIndex(words.length, per.words); return [{idx,url:buildWikidata(words[idx])}];
+    } else if(kind==="wikivoyage"){
+      const idx=nextIndex(words.length, per.words); return [{idx,url:buildWikivoyage(lang,words[idx])}];
+    } else if(kind==="archive"){
+      const idx=nextIndex(words.length, per.words); return [{idx,url:buildArchive(words[idx])}];
+    } else if(kind==="github"){
+      const idx=nextIndex(words.length, per.words); return [{idx,url:buildGitHub(words[idx])}];
+    } else if(kind==="hn"){
+      return [{idx:-1,url:buildHN()}];
+    }
+    return list;
+  }
+
+  /* ===== Main ===== */
+  (async function main(){
+    const lang=getLang();
+    const st=loadState();
+    const {sites,words}=catalogsFor(lang);
+    const per=st.byLang[lang];
+
+    const channel=chooseChannel(st);
+    if(landing){hintEl.textContent="Channel: "+channel+" • mixing randomness"; if(showLabel) metaEl.textContent="Daily no-repeat • Fast health-check"}
+
+    // Build candidates
+    let candidates=buildCandidateUrls(channel,lang,st,per,sites,words);
+
+    // Try health-check (only for links); others go straight
+    if(channel==="links"){
+      for(const c of candidates){
+        per.sites.push(c.idx); saveState(st);
+        const ok=await Promise.race([quickHealthCheck(c.url), sleep(HEALTH_TIMEOUT_MS+50).then(()=>false)]);
+        if(ok){ markChannel(st,"links"); if(landing){await sleep(500)} return hardRedirect(c.url) }
+        markBlacklisted(st,c.url); saveState(st);
+      }
+      // fallback
+      markChannel(st,"randomwiki"); if(landing){await sleep(500)} return hardRedirect(buildRandomWikipedia(lang));
+    }
+
+    // Direct channels
+    if(channel==="wikipedia"){ const c=candidates[0]; per.words.push(c.idx); saveState(st); markChannel(st,"wikipedia"); if(landing){await sleep(500)} return hardRedirect(c.url) }
+    if(channel==="randomwiki"){ markChannel(st,"randomwiki"); if(landing){await sleep(500)} return hardRedirect(candidates[0].url) }
+    if(channel==="youtube"){ const c=candidates[0]; per.yt.push(c.idx); saveState(st); markChannel(st,"youtube"); if(landing){await sleep(500)} return hardRedirect(c.url) }
+    if(channel==="duckduckgo"){ const c=candidates[0]; per.words.push(c.idx); saveState(st); markChannel(st,"duckduckgo"); if(landing){await sleep(500)} return hardRedirect(c.url) }
+    if(channel==="wikidata"){ const c=candidates[0]; per.words.push(c.idx); saveState(st); markChannel(st,"wikidata"); if(landing){await sleep(500)} return hardRedirect(c.url) }
+    if(channel==="wikivoyage"){ const c=candidates[0]; per.words.push(c.idx); saveState(st); markChannel(st,"wikivoyage"); if(landing){await sleep(500)} return hardRedirect(c.url) }
+    if(channel==="archive"){ const c=candidates[0]; per.words.push(c.idx); saveState(st); markChannel(st,"archive"); if(landing){await sleep(500)} return hardRedirect(c.url) }
+    if(channel==="github"){ const c=candidates[0]; per.words.push(c.idx); saveState(st); markChannel(st,"github"); if(landing){await sleep(500)} return hardRedirect(c.url) }
+    if(channel==="hn"){ markChannel(st,"hn"); if(landing){await sleep(500)} return hardRedirect(candidates[0].url) }
+
+    // Final fallback
+    markChannel(st,"randomwiki"); if(landing){await sleep(500)} return hardRedirect(buildRandomWikipedia(lang));
+  })().catch(async()=>{ if(landing){await sleep(300)} const lang=getLang(); hardRedirect(`https://${lang==="es"?"es":"en"}.wikipedia.org/wiki/Special:Random`) });
+
+})();
+</script>
+</body>
+</html>
